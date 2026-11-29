@@ -1,0 +1,13 @@
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+traces/*.json
+db/*.db
+db/*.sqlite
+db/*.sqlite3
+.DS_Store
+Thumbs.db

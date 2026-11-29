@@ -1,0 +1,5 @@
+google-genai>=3.2
+pydantic>=2
+pytest>=8
+rich
+requests>=2.28
