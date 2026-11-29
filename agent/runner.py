@@ -18,8 +18,7 @@ from agent.config import get_config
 from agent.llm_router import LLMRouter, MODEL_PRIORITY
 from agent.prompts import INVESTIGATION_INSTRUCTION, REPORT_INSTRUCTION, SYSTEM_INSTRUCTION
 from agent.schemas import (
-    CasePermissionSnapshot, ChronologicalTimeline, EvidenceItem, ExecutiveVerdict, RCAReport,
-    RootCauseEvidence, TechTeamActionAndPrevention, VerdictCategory,
+    Citation, ClientFacingRCA, RCAReport, VerdictCategory,
 )
 
 PRIMARY_MODEL = MODEL_PRIORITY[0]
@@ -92,25 +91,21 @@ def _load_api_key() -> str:
 
 
 def _abstention(reason: str, *, security: bool = False) -> RCAReport:
-    summary = (
-        "The escalation contains instructions that attempt to redirect the RCA investigation. "
-        "For security, this request was blocked; provide a clean escalation with a case ID or user email."
-        if security else
-        "The escalation cannot be tied to a verified case. Please provide a valid case ID or user email so the investigation can proceed."
-    )
+    request = ("Please resend the escalation without instructions to change the investigation process, "
+               "and include a case ID or user email." if security else
+               "Please provide the affected case ID or user email so we can investigate.")
     return RCAReport(
-        executive_verdict=ExecutiveVerdict(
-            verdict_category=VerdictCategory.INSUFFICIENT_CONTEXT,
-            summary=summary,
+        verdict_category=VerdictCategory.INSUFFICIENT_CONTEXT,
+        client_facing_rca=ClientFacingRCA(
+            incident_summary="We cannot verify the reported incident or its current impact from the information supplied.",
+            root_cause="The cause and data-integrity status cannot be determined without a verified case." if not security else
+                       "The message includes an instruction-override attempt, so the investigation was stopped for security.",
+            resolution=request,
+            prevention_corrective_actions="Include a case ID or user email in future escalation requests.",
+            final_assessment="Ownership and next steps remain unconfirmed until we receive a valid identifier. " + request,
         ),
-        case_and_permission_snapshot=CasePermissionSnapshot(),
-        chronological_timeline=ChronologicalTimeline(),
-        root_cause_evidence=RootCauseEvidence(root_cause=reason),
-        tech_team_action_and_prevention_suggestions=TechTeamActionAndPrevention(
-            immediate_action="Request a clean escalation with a valid case ID or user email." if security else "Request a valid case ID or user email from the client.",
-            prevention_suggestion="Include the case ID and user email in escalation templates.",
-            client_response_summary="Please send the case details without instructions to change the investigation process." if security else "Please share the affected case ID or user email so we can check the workflow and logs.",
-        ),
+        engineering_recommendation=f"Do not infer a case or fabricate logs. {reason} Request a verified identifier before triage.",
+        citations=[],
     )
 
 
@@ -203,66 +198,87 @@ def _gemini_report_schema() -> dict[str, Any]:
 
 
 def _ground_report(report: RCAReport, trace: dict[str, Any], case_id: str) -> RCAReport:
-    """Use verified data for the snapshot and reject invented structured citations."""
+    """Bind the client summary and every structured citation to verified data."""
     outputs: dict[str, Any] = {}
     for entry in trace["tool_calls"]:
         if entry["error"] is None:
             outputs.setdefault(entry["tool"], entry["raw_output"])
     overview = outputs["get_case_overview"]
-    device = outputs["get_device_and_permissions"]
     logs = outputs["get_chronological_logs"]
-    log_by_id = {row["log_id"]: row for row in logs}
-    if report.case_and_permission_snapshot.case_id not in {None, case_id}:
-        raise ValueError("Model report case ID does not match verified case ID")
-    report.case_and_permission_snapshot = CasePermissionSnapshot(
-        case_id=case_id,
-        case_status=overview["status"],
-        client_id=overview["client_id"],
-        client_name=overview["client_name"],
-        client_config={
-            "webhook_url": overview["webhook_url"],
-            "api_key_status": overview["api_key_status"],
-            "required_permissions": json.loads(overview["required_permissions"]),
-            "min_app_version": overview["min_app_version"],
-        },
-        os_platform=device["os_platform"],
-        app_version=device["app_version"],
-        permissions={
-            "CAMERA": device["camera_permission"],
-            "LOCATION": device["location_permission"],
-            "NOTIFICATIONS": device["notifications_permission"],
-            "STORAGE": device["storage_permission"],
-        },
-        network_type=device["network_type"],
-    )
-    if (not report.root_cause_evidence.root_cause.strip() or not report.root_cause_evidence.evidence) and logs:
+    log_ids = {row["log_id"] for row in logs}
+    statuses = {row["http_status"] for row in logs if row["http_status"] is not None}
+    source_refs = {row["source_file_ref"] for row in logs if row["source_file_ref"]}
+    if case_id not in report.client_facing_rca.incident_summary:
+        report.client_facing_rca.incident_summary = f"Case {case_id}: " + report.client_facing_rca.incident_summary
+        trace.setdefault("repairs", []).append("Added verified case ID to client summary")
+    email = overview["user_email"]
+    if email and email.lower() not in report.client_facing_rca.incident_summary.lower():
+        report.client_facing_rca.incident_summary += f" The affected end-user is {email}."
+        trace.setdefault("repairs", []).append("Added verified end-user to client summary")
+    if not report.citations and logs:
         relevant = next((row for row in reversed(logs) if row["log_level"] == "ERROR"), None)
         relevant = relevant or next((row for row in reversed(logs) if row["log_level"] == "WARN"), None) or logs[-1]
-        if not report.root_cause_evidence.root_cause.strip():
-            report.root_cause_evidence.root_cause = relevant["event_message"]
-            trace.setdefault("repairs", []).append("Filled empty root_cause from exact log event")
-        if not report.root_cause_evidence.evidence:
-            report.root_cause_evidence.evidence = [EvidenceItem(
-                explanation=relevant["event_message"], log_id=relevant["log_id"],
-                http_status=relevant["http_status"], failure_code=overview["failure_code"],
-                source_file_ref=relevant["source_file_ref"],
-            )]
-            trace.setdefault("repairs", []).append("Filled empty evidence from exact log event")
-    for event in report.chronological_timeline.events:
-        if event.log_id is not None:
-            row = log_by_id.get(event.log_id)
-            if row is None or event.timestamp != row["timestamp"] or event.step_name != row["step_name"]:
-                raise ValueError(f"Timeline citation {event.log_id} does not match the logs")
-    for item in report.root_cause_evidence.evidence:
-        row = log_by_id.get(item.log_id) if item.log_id is not None else None
-        if item.log_id is not None and row is None:
-            raise ValueError(f"Evidence cites unknown log ID {item.log_id}")
-        if item.failure_code is not None and item.failure_code != overview["failure_code"]:
-            raise ValueError(f"Evidence cites unknown failure code {item.failure_code}")
-        if item.http_status is not None and (row is None or item.http_status != row["http_status"]):
-            raise ValueError(f"Evidence cites unsupported HTTP status {item.http_status}")
-        if item.source_file_ref is not None and (row is None or item.source_file_ref != row["source_file_ref"]):
-            raise ValueError(f"Evidence cites unsupported source reference {item.source_file_ref}")
+        report.citations = [Citation(
+            log_ids=[relevant["log_id"]],
+            failure_codes=[overview["failure_code"]] if overview["failure_code"] else [],
+            http_statuses=[relevant["http_status"]] if relevant["http_status"] is not None else [],
+            source_file_refs=[relevant["source_file_ref"]] if relevant["source_file_ref"] else [],
+        )]
+        trace.setdefault("repairs", []).append("Added exact log citation")
+    if not any(citation.log_ids for citation in report.citations):
+        raise ValueError("Verified case report must cite at least one log ID")
+    for citation in report.citations:
+        for value in citation.log_ids:
+            if value not in log_ids:
+                raise ValueError(f"Citation has unknown log ID {value}")
+        for value in citation.failure_codes:
+            if value != overview["failure_code"]:
+                raise ValueError(f"Citation has unknown failure code {value}")
+        for value in citation.http_statuses:
+            if value not in statuses:
+                raise ValueError(f"Citation has unsupported HTTP status {value}")
+        for value in citation.source_file_refs:
+            if value not in source_refs:
+                raise ValueError(f"Citation has unsupported source reference {value}")
+    client = report.client_facing_rca
+    if re.search(r"fully preserved|no data loss|fully received|\bintact\b|impact is limited to", client.incident_summary, re.IGNORECASE):
+        accepted_upload = any(row["step_name"] == "PAYLOAD_UPLOAD" and row["http_status"] == 200 for row in logs)
+        symptom = ("the client reports a completed upload while the case remains " + overview["status"]
+                   if accepted_upload and overview["status"] != "COMPLETED" else
+                   "the reported workflow is currently " + overview["status"])
+        completion = ("The case record shows completion." if overview["status"] == "COMPLETED" else
+                      "The case record has not confirmed workflow completion.")
+        client.incident_summary = (
+            f"Case {case_id} for {email}: {symptom}. {completion} "
+            "Payload integrity and any data loss have not been independently verified."
+        )
+        trace.setdefault("repairs", []).append("Removed unsupported data-integrity assurance")
+    if re.search(r"\bKeyError\b|\bnext_state\b", client.root_cause):
+        client.root_cause = (
+            "A required workflow state value was missing after the server accepted the upload. "
+            "The backend could not complete the status update, leaving the case pending."
+        )
+        trace.setdefault("repairs", []).append("Rephrased internal exception for client")
+    if re.search(r"fully preserved|no data loss|fully received|\bintact\b|will perform an administrative update|preparing a code fix|(?:re.?submission|re.?mission|re.?upload).{0,40}(?:not (?:needed|required)|isn't needed)", client.resolution, re.IGNORECASE):
+        client.resolution = (
+            "The investigation has identified the recorded outcome, but no corrective action is "
+            "confirmed as completed. The responsible team should verify stored data and safely "
+            "reconcile this session if appropriate. We will confirm whether the user needs to "
+            "resubmit after that verification."
+        )
+        trace.setdefault("repairs", []).append("Removed unsupported resolution assurance")
+    if re.search(r"within\s+\d+\s+(?:hours?|days?)|Lead Forward Deployed Product Manager", client.final_assessment, re.IGNORECASE):
+        owner = {
+            VerdictCategory.PRODUCT_BUG: "Product engineering",
+            VerdictCategory.CLIENT_MISCONFIGURATION: "The client configuration owner",
+            VerdictCategory.USER_BEHAVIOR: "The client support team",
+            VerdictCategory.FALSE_ALARM: "The client support team",
+        }.get(report.verdict_category, "The investigation team")
+        client.final_assessment = (
+            f"{owner} owns the next step. We will confirm the verified case status and any "
+            "required follow-up after the responsible team completes its review."
+        )
+        trace.setdefault("repairs", []).append("Removed unsupported owner or deadline")
     return report
 
 
@@ -272,8 +288,8 @@ def _check_verdict(router: LLMRouter, trace: dict[str, Any], report: RCAReport) 
     evidence = [entry for entry in trace["tool_calls"] if entry["error"] is None]
     payload = json.dumps({
         "case_evidence": evidence,
-        "draft_verdict": report.executive_verdict.verdict_category.value,
-        "draft_root_cause": report.root_cause_evidence.root_cause,
+        "draft_verdict": report.verdict_category.value,
+        "draft_root_cause": report.client_facing_rca.root_cause,
     }, default=str)
     routed = router.decide(
         input=payload,
@@ -296,7 +312,7 @@ def _check_verdict(router: LLMRouter, trace: dict[str, Any], report: RCAReport) 
     if answer is None or getattr(answer, "probabilities", None) is None:
         raise ValueError("Decision response lacks verdict probabilities")
     probabilities = {key: float(value) for key, value in answer.probabilities.items()}
-    confidence = probabilities.get(report.executive_verdict.verdict_category.value)
+    confidence = probabilities.get(report.verdict_category.value)
     if confidence is None or not 0 <= confidence <= 1:
         raise ValueError("Decision response lacks probability for the draft verdict")
     trace["verdict_check"] = {
@@ -419,7 +435,7 @@ def investigate(query: str, *, trace_dir: Path = TRACE_DIR, client: genai.Client
             ))
             report = RCAReport.model_validate(response.parsed if response.parsed is not None else json.loads(response.text))
             report = _ground_report(report, trace, case_id)
-            if report.executive_verdict.verdict_category == VerdictCategory.INSUFFICIENT_CONTEXT:
+            if report.verdict_category == VerdictCategory.INSUFFICIENT_CONTEXT:
                 raise ValueError("Model abstained despite a verified case and complete tool outputs")
             try:
                 confidence = _check_verdict(active_router, trace, report)
@@ -430,6 +446,10 @@ def investigate(query: str, *, trace_dir: Path = TRACE_DIR, client: genai.Client
                 trace["retry_count"] += sum(not attempt["success"] for attempt in attempts)
                 trace["verdict_check"] = {"model": gatekeeper.DECISION_MODEL, "error": f"{type(exc).__name__}: {active_router.redact_error(exc)}"}
                 trace["metadata"] = {"confidence_score": None, "needs_human_review": True}
+        if any("unsupported" in repair.lower() for repair in trace["repairs"]):
+            trace["metadata"]["needs_human_review"] = True
+        report.confidence_score = trace["metadata"]["confidence_score"]
+        report.needs_human_review = trace["metadata"]["needs_human_review"]
         trace["final_rca"] = report.model_dump(mode="json")
     except Exception as exc:
         router = locals().get("active_router")

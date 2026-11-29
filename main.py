@@ -8,7 +8,7 @@ import sys
 from rich.console import Console
 from rich.panel import Panel
 from rich.pretty import Pretty
-from rich.table import Table
+from rich.text import Text
 
 from agent.runner import investigate
 
@@ -59,33 +59,21 @@ def _display_report(console: Console, result) -> None:
         return
 
     report = result.report
-    verdict = report.executive_verdict
-    console.print(Panel(
-        f"[bold]{verdict.verdict_category.value}[/bold]\n{verdict.summary}",
-        title="1. Executive Verdict", expand=False,
-    ))
-    snapshot = report.case_and_permission_snapshot
-    console.print(Panel(Pretty(snapshot.model_dump(mode="json")), title="2. Case & Permission Snapshot", expand=False))
-    timeline = Table(title="3. Chronological Timeline", show_lines=True)
-    timeline.add_column("Time")
-    timeline.add_column("Log ID")
-    timeline.add_column("Step")
-    timeline.add_column("Event")
-    for event in report.chronological_timeline.events:
-        timeline.add_row(event.timestamp, str(event.log_id or ""), event.step_name, event.description)
-    console.print(timeline)
-    evidence = report.root_cause_evidence
-    console.print(Panel(
-        Pretty({"root_cause": evidence.root_cause, "evidence": [item.model_dump(mode="json", exclude_none=True) for item in evidence.evidence]}),
-        title="4. Root Cause Evidence", expand=False,
-    ))
-    actions = report.tech_team_action_and_prevention_suggestions
-    console.print(Panel(
-        f"[bold]Immediate action:[/bold] {actions.immediate_action}\n"
-        f"[bold]Prevention:[/bold] {actions.prevention_suggestion}\n"
-        f"[bold]Client response:[/bold] {actions.client_response_summary}",
-        title="5. Tech Team Action & Prevention Suggestions", expand=False,
-    ))
+    console.print(f"\n[bold]Client-Facing RCA[/bold]  [dim]Verdict: {report.verdict_category.value}[/dim]")
+    client_sections = (
+        ("1. Incident Summary", report.client_facing_rca.incident_summary),
+        ("2. Root Cause", report.client_facing_rca.root_cause),
+        ("3. Resolution", report.client_facing_rca.resolution),
+        ("4. Prevention & Corrective Actions", report.client_facing_rca.prevention_corrective_actions),
+        ("5. Final Assessment", report.client_facing_rca.final_assessment),
+    )
+    for title, body in client_sections:
+        console.print(Panel(Text(body), title=title, expand=False))
+    console.print(Panel(Text(report.engineering_recommendation),
+                        title="Internal Engineering Recommendation", expand=False, style="cyan"))
+    if report.citations:
+        console.print(Panel(Pretty([citation.model_dump(mode="json") for citation in report.citations]),
+                            title="Evidence Citations (internal)", expand=False))
     console.print(f"Trace: {result.trace_path}")
 
 

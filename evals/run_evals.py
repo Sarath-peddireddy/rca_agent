@@ -24,7 +24,7 @@ TRACE_DIR = Path(__file__).resolve().parents[1] / "traces"
 def _evaluate_case(golden: dict[str, Any], client: Any, console: Console, *, judge: bool = True) -> dict[str, Any]:
     result = investigate(golden["input"], client=client)
     report = result.report
-    verdict = report.executive_verdict.verdict_category.value if report is not None else None
+    verdict = report.verdict_category.value if report is not None else None
     category_match = verdict == golden["expected_category"]
     faithfulness = check_faithfulness(report, result.trace)
     tools = check_tool_reliability(result.trace, golden)

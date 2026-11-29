@@ -5,9 +5,7 @@ from pathlib import Path
 
 from agent import runner
 from agent.schemas import (
-    CasePermissionSnapshot, ChronologicalTimeline, EvidenceItem,
-    ExecutiveVerdict, RCAReport, RootCauseEvidence,
-    TechTeamActionAndPrevention, TimelineEvent, VerdictCategory,
+    Citation, ClientFacingRCA, RCAReport, VerdictCategory,
 )
 from db.seed_db import CASES
 from evals.judges import check_faithfulness, check_tool_reliability
@@ -33,17 +31,16 @@ def test_faithfulness_flags_unsupported_citation():
     for name in ("get_case_overview", "get_device_and_permissions", "get_chronological_logs"):
         runner._trace_tool(trace, name, {"case_id": "CASE-1008"}, "CASE-1008")
     report = RCAReport(
-        executive_verdict=ExecutiveVerdict(verdict_category=VerdictCategory.PRODUCT_BUG, summary="Upload succeeded. Transition failed."),
-        case_and_permission_snapshot=CasePermissionSnapshot(case_id="CASE-1008"),
-        chronological_timeline=ChronologicalTimeline(events=[TimelineEvent(
-            timestamp="2026-11-10T16:23:00.000+00:00", step_name="STATE_TRANSITION", description="KeyError", log_id=28
-        )]),
-        root_cause_evidence=RootCauseEvidence(root_cause="KeyError at services/state_machine.py:88", evidence=[EvidenceItem(
-            explanation="Invalid status citation", log_id=28, http_status=404, failure_code="ERR_STATE_TRANSITION"
-        )]),
-        tech_team_action_and_prevention_suggestions=TechTeamActionAndPrevention(
-            immediate_action="Patch", prevention_suggestion="Test", client_response_summary="Fixing"
+        verdict_category=VerdictCategory.PRODUCT_BUG,
+        client_facing_rca=ClientFacingRCA(
+            incident_summary="CASE-1008 remains pending after upload.",
+            root_cause="The backend state transition failed.",
+            resolution="Engineering must reconcile the case; resubmission remains to be confirmed.",
+            prevention_corrective_actions="Validate transition payloads.",
+            final_assessment="Product engineering owns the fix and will confirm case status."
         ),
+        engineering_recommendation="Guard next_state at services/state_machine.py:88.",
+        citations=[Citation(log_ids=[28], http_statuses=[404], failure_codes=["ERR_STATE_TRANSITION"])],
     )
     check = check_faithfulness(report, trace)
     assert check["rate"] < 1

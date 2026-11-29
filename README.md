@@ -87,15 +87,39 @@ Rather than relying on subjective "vibe checks," the agent is validated against 
 
 ---
 
-## 5. Standardized 5-Section RCA Deliverable
+## 5. Two RCA Deliverables
 
-Every completed investigation outputs both machine-readable JSON (with trace audit logs in `traces/`) and a clean 5-section report:
+Every investigation produces a client-facing RCA with five sections, followed by a separate internal engineering handoff:
 
-1. **Executive Verdict:** Classification (`USER_BEHAVIOR` | `CLIENT_MISCONFIGURATION` | `PRODUCT_BUG` | `FALSE_ALARM` | `INSUFFICIENT_CONTEXT`) + concise summary.
-2. **Case & Permission Snapshot:** Current workflow status, tenant configuration, OS/app version, network state, and OS permission flags (`CAMERA`, `LOCATION`, `NOTIFICATIONS`, `STORAGE`).
-3. **Chronological Timeline:** Ordered step-by-step reconstruction from `SESSION_INIT` to failure or drop-off.
-4. **Root Cause Evidence:** Exact `log_id`, `http_status`, `failure_code`, and `source_file_ref` citations grounded strictly in retrieved tool outputs.
-5. **Tech Team Action & Prevention Suggestions:** Targeted code fix (for product bugs), tenant config remediation (for client issues), or UX/guardrail improvements (for user drop-offs), paired with a client-ready summary.
+1. **Incident Summary:** Verified case and end-user, reported symptom, current impact, and any known limits on data-integrity evidence.
+2. **Root Cause:** A clear explanation of the observed failure in client-appropriate language.
+3. **Resolution:** Confirmed actions, actions still required, and whether re-submission is needed or remains to be verified.
+4. **Prevention & Corrective Actions:** Specific safeguards for the product, tenant configuration, or user experience.
+5. **Final Assessment:** Ownership classification and the next confirmation the client should expect.
+
+The **Internal Engineering Recommendation** names the relevant source references, code or configuration guardrails, and safe reconciliation steps. The machine-readable report retains `verdict_category`, confidence metadata, and structured `citations` (`log_ids`, `failure_codes`, `http_statuses`, `source_file_refs`), all recorded in the local trace under `traces/`.
+
+### Example: CASE-1008
+
+This example uses a seeded mock case. The text below is edited for readability from a live CLI investigation; no fix or data reconciliation has been performed.
+
+**Input escalation**
+
+> Ari Singh completed the upload for CASE-1008, but the dashboard still says PENDING. Please explain the impact and next steps.
+
+**Client-Facing RCA** — `PRODUCT_BUG`
+
+1. **Incident Summary:** CASE-1008 for `ari.singh@example.test` remains `PENDING` after a reported completed upload. The case record has not confirmed workflow completion. Payload integrity and any data loss have not been independently verified.
+2. **Root Cause:** A required workflow state value was missing after the server accepted the upload. The backend could not complete the status update, leaving the case pending.
+3. **Resolution:** No corrective action is confirmed as completed. Product engineering should verify the stored data and safely reconcile this session if appropriate. We will confirm whether the user needs to resubmit after that verification.
+4. **Prevention & Corrective Actions:** Validate required transition fields before updating the case status, and add tests for post-upload state transitions.
+5. **Final Assessment:** Product engineering owns the issue. The client should expect confirmation of the verified case status and required follow-up after engineering completes its review.
+
+**Internal Engineering Recommendation**
+
+Inspect `services/state_machine.py:88`, where `transition["next_state"]` is read without a presence check. Validate the transition payload before indexing, return a specific domain error for malformed data, and add regression coverage for a successful upload followed by a missing `next_state`. For CASE-1008, verify the stored upload and intended workflow state before any one-time status reconciliation. Do not ask the user to resubmit until that verification is complete.
+
+**Evidence and review metadata:** `log_id` 27 records upload acceptance (`http_status` 200); `log_id` 28 records the state transition failure (`http_status` 500, `failure_code` `ERR_STATE_TRANSITION`, `source_file_ref` `services/state_machine.py:88`). The run's `confidence_score` was about `0.995`; `needs_human_review` was `true` because the client wording guard corrected unsupported claims in the model draft.
 
 ---
 

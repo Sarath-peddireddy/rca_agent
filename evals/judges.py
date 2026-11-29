@@ -14,7 +14,8 @@ from agent.schemas import RCAReport
 def grade_root_cause(client: Any, expected: str, report: RCAReport) -> dict[str, Any]:
     """Grade the root-cause match on the ordered 0/1/2 Decisions rubric."""
     started = time.perf_counter()
-    payload = json.dumps({"expected_root_cause": expected, "agent_root_cause": report.root_cause_evidence.root_cause})
+    payload = json.dumps({"expected_root_cause": expected, "agent_root_cause": report.client_facing_rca.root_cause,
+                          "engineering_recommendation": report.engineering_recommendation})
     questions = {"root_cause_match": {
             "type": "score",
             "instructions": "Compare the agent's causal explanation with the expected root cause. Do not reward a verdict label alone; evaluate the specific mechanism and outcome.",
@@ -79,28 +80,27 @@ def check_faithfulness(report: RCAReport | None, trace: dict[str, Any]) -> dict[
         else:
             issues.append(label)
 
-    for event in report.chronological_timeline.events:
-        if event.log_id is not None:
-            check(event.log_id in logs, f"Unknown timeline log_id {event.log_id}")
-    for item in report.root_cause_evidence.evidence:
-        row = logs.get(item.log_id) if item.log_id is not None else None
-        if item.log_id is not None:
-            check(row is not None, f"Unknown evidence log_id {item.log_id}")
-        if item.failure_code is not None:
-            check(overview is not None and item.failure_code == overview.get("failure_code"), f"Unknown failure_code {item.failure_code}")
-        if item.http_status is not None:
-            check(row is not None and item.http_status == row.get("http_status"), f"HTTP status {item.http_status} unsupported by cited log")
-        if item.source_file_ref is not None:
-            check(row is not None and item.source_file_ref == row.get("source_file_ref"), f"Source {item.source_file_ref} unsupported by cited log")
-
-    prose = " ".join([
-        report.executive_verdict.summary,
-        report.root_cause_evidence.root_cause,
-        *(item.explanation for item in report.root_cause_evidence.evidence),
-    ])
     known_codes = {overview.get("failure_code")} if overview else set()
     known_statuses = {row.get("http_status") for row in logs.values()}
     known_refs = {row.get("source_file_ref") for row in logs.values()}
+    for citation in report.citations:
+        for log_id in citation.log_ids:
+            check(log_id in logs, f"Unknown citation log_id {log_id}")
+        for code in citation.failure_codes:
+            check(code in known_codes, f"Unknown failure_code {code}")
+        for status in citation.http_statuses:
+            check(status in known_statuses, f"HTTP status {status} unsupported by tool logs")
+        for ref in citation.source_file_refs:
+            check(ref in known_refs, f"Source {ref} unsupported by tool logs")
+
+    prose = " ".join([
+        report.client_facing_rca.incident_summary,
+        report.client_facing_rca.root_cause,
+        report.client_facing_rca.resolution,
+        report.client_facing_rca.prevention_corrective_actions,
+        report.client_facing_rca.final_assessment,
+        report.engineering_recommendation,
+    ])
     for code in set(re.findall(r"\bERR_[A-Z0-9_]+\b", prose)):
         check(code in known_codes, f"Unverified prose failure_code {code}")
     for log_id in set(int(value) for value in re.findall(r"\blog(?:_id)?\s*#?\s*(\d+)\b", prose, re.IGNORECASE)):

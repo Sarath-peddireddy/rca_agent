@@ -1,4 +1,4 @@
-"""Structured five-section RCA report contract for later agent milestones."""
+"""Structured contract for client communication and engineering handoff."""
 
 from __future__ import annotations
 
@@ -19,56 +19,27 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ExecutiveVerdict(StrictModel):
-    verdict_category: VerdictCategory
-    summary: str = Field(min_length=1, description="Two-sentence executive summary.")
+class ClientFacingRCA(StrictModel):
+    incident_summary: str = Field(min_length=1)
+    root_cause: str = Field(min_length=1)
+    resolution: str = Field(min_length=1)
+    prevention_corrective_actions: str = Field(min_length=1)
+    final_assessment: str = Field(min_length=1)
 
 
-class CasePermissionSnapshot(StrictModel):
-    case_id: str | None = None
-    case_status: str | None = None
-    client_id: str | None = None
-    client_name: str | None = None
-    client_config: dict[str, str | list[str] | None] = Field(default_factory=dict)
-    os_platform: str | None = None
-    app_version: str | None = None
-    permissions: dict[str, str] = Field(default_factory=dict)
-    network_type: str | None = None
+class Citation(StrictModel):
+    """Exact identifiers observed in read-only tool outputs."""
 
-
-class TimelineEvent(StrictModel):
-    timestamp: str
-    step_name: str
-    description: str
-    log_id: int | None = None
-
-
-class ChronologicalTimeline(StrictModel):
-    events: list[TimelineEvent] = Field(default_factory=list)
-
-
-class EvidenceItem(StrictModel):
-    explanation: str
-    log_id: int | None = None
-    http_status: int | None = None
-    failure_code: str | None = None
-    source_file_ref: str | None = None
-
-
-class RootCauseEvidence(StrictModel):
-    root_cause: str
-    evidence: list[EvidenceItem] = Field(default_factory=list)
-
-
-class TechTeamActionAndPrevention(StrictModel):
-    immediate_action: str
-    prevention_suggestion: str
-    client_response_summary: str
+    log_ids: list[int] = Field(default_factory=list)
+    failure_codes: list[str] = Field(default_factory=list)
+    http_statuses: list[int] = Field(default_factory=list)
+    source_file_refs: list[str] = Field(default_factory=list)
 
 
 class RCAReport(StrictModel):
-    executive_verdict: ExecutiveVerdict
-    case_and_permission_snapshot: CasePermissionSnapshot
-    chronological_timeline: ChronologicalTimeline
-    root_cause_evidence: RootCauseEvidence
-    tech_team_action_and_prevention_suggestions: TechTeamActionAndPrevention
+    verdict_category: VerdictCategory
+    client_facing_rca: ClientFacingRCA
+    engineering_recommendation: str = Field(min_length=1)
+    citations: list[Citation] = Field(default_factory=list)
+    confidence_score: float | None = Field(default=None, ge=0, le=1)
+    needs_human_review: bool = True
